@@ -1,0 +1,48 @@
+# cFS cFE -- Core Flight System : core Flight Executive
+
+# Copyright (c) 2026 Space Cubics
+# SPDX-License-Identifier: Apache-2.0
+
+config CFS_CFE
+	bool "Enable cFS cFE Support"
+	depends on CFS_PSP
+	select CFS_OSAL_DYNAMIC_TASK_STACKS
+	help
+	  This option enables the Core Flight System (cFS) core Flight
+	  Executive (cFE). cFE provides GLOBAL_CONFIGDATA, so the PSP starts
+	  CFE_ES_Main. ES creates tasks without supplying a stack, so
+	  configure HEAP_MEM_POOL_SIZE for the stacks of all cFE tasks.
+
+	  The CMake variable CFE_MISSION_DEFS selects the mission
+	  definitions directory, which overrides the default configuration
+	  headers following the cFE <mission>_defs conventions. It defaults
+	  to the cFE sample definitions in cmake/sample_defs.
+
+if CFS_CFE
+
+config CFS_CFE_MISSION_NAME
+	string "Mission name"
+	default "Zephyr"
+
+config CFS_CFE_CPU_NAME
+	string "Default CPU name"
+	default "cpu1"
+	help
+	  Default processor name. It also selects <name>_ prefixed
+	  configuration files in the mission definitions.
+
+config CFS_CFE_CPU_ID
+	int "Default CPU ID"
+	default 1
+
+config CFS_CFE_SPACECRAFT_ID
+	hex "Default spacecraft ID"
+	default 0x42
+
+config APP_LINK_WITH_CFE_PUBLIC_API
+	bool "Link 'app' with cFE public API"
+	default y
+	help
+	  Add cFE public header files to the 'app' include path.
+
+endif # CFS_CFE
