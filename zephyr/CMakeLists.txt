@@ -6,6 +6,7 @@ if(CONFIG_CFS_CFE)
   # module listfiles where it can.
 
   set(CFE_SOURCE_DIR ${ZEPHYR_CURRENT_MODULE_DIR})
+  set(CFE_ZEPHYR_DIR ${CMAKE_CURRENT_LIST_DIR})
   set(CFE_EDS_ENABLED OFF)
   set(ENABLE_UNIT_TESTS OFF)
 
@@ -35,8 +36,11 @@ if(CONFIG_CFS_CFE)
   # toolchains, Zephyr sets the flags here.
   include(${MISSION_DEFS}/global_build_options.cmake OPTIONAL)
 
-  # Header checks are a separate cFE build target, not part of the image.
+  # Header checks are a separate cFE build target, not part of the image,
+  # and app tests belong to the mission build.
   function(cfs_app_check_intf MODULE_NAME)
+  endfunction()
+  function(add_cfe_app_test)
   endfunction()
 
   set(osal_MISSION_DIR ${ZEPHYR_OSAL_MODULE_DIR})
@@ -47,6 +51,30 @@ if(CONFIG_CFS_CFE)
       set(${DEP}_MISSION_DIR ${CFE_SOURCE_DIR}/modules/${DEP})
     endif()
   endforeach()
+
+  # The applications to link into the image, as MISSION_GLOBAL_APPLIST and
+  # the target's static app list in a mission's targets.cmake. Each one is
+  # looked up in CFE_APP_SEARCH_PATH unless <app>_MISSION_DIR is set. The
+  # application sets these before find_package(Zephyr).
+  if(NOT DEFINED CFE_APP_SEARCH_PATH)
+    set(CFE_APP_SEARCH_PATH ${WEST_TOPDIR}/modules/apps)
+  endif()
+  foreach(APP ${CFE_APPS})
+    if(NOT DEFINED ${APP}_MISSION_DIR)
+      foreach(DIR ${CFE_APP_SEARCH_PATH})
+        if(EXISTS ${DIR}/${APP}/CMakeLists.txt)
+          set(${APP}_MISSION_DIR ${DIR}/${APP})
+          break()
+        endif()
+      endforeach()
+    endif()
+    if(NOT DEFINED ${APP}_MISSION_DIR)
+      message(FATAL_ERROR
+        "cFE: application '${APP}' not found in CFE_APP_SEARCH_PATH (${CFE_APP_SEARCH_PATH})")
+    endif()
+  endforeach()
+  set(MISSION_APPS ${CFE_APPS})
+  list(APPEND MISSION_DEPS ${MISSION_APPS})
 
   # Mission scope configuration headers. config/mission_build.cmake also
   # adds the host tool of the mission build, so generate its config IDs
@@ -160,6 +188,91 @@ set(INCLUDE_DIRS
   endforeach()
   add_dependencies(config cfeconfig_platformdata)
 
+  # Files the image writes to the /cf volume at boot (cfe_cf_files.c): the
+  # ES startup script and the table files. They are collected in cf/ with
+  # their names on the target.
+  set(CFE_CF_DIR ${MISSION_BINARY_DIR}/cf)
+  file(MAKE_DIRECTORY ${CFE_CF_DIR})
+
+  # Tables, as the elf2cfetbl table tool does in a mission build: compile
+  # the table source for the target, then convert the object file with
+  # elf2cfetbl, which runs on the build host.
+  set(CFE_BUILD_TABLES TRUE)
+  if(NOT DEFINED CFE_ELF2CFETBL_DIR)
+    set(CFE_ELF2CFETBL_DIR ${WEST_TOPDIR}/modules/tools/elf2cfetbl)
+  endif()
+  set(ELF2CFETBL ${MISSION_BINARY_DIR}/elf2cfetbl/elf2cfetbl)
+
+  # add_cfe_tables() passes INSTALL_SUBDIR "", which must not swallow the
+  # source file that follows it.
+  if(POLICY CMP0174)
+    cmake_policy(SET CMP0174 NEW)
+  endif()
+  function(do_add_cfe_tables_impl TABLE_FQNAME)
+    cmake_parse_arguments(PARSE_ARGV 1 TBL "" "APP_NAME;TARGET_NAME;INSTALL_SUBDIR" "")
+
+    if(NOT TARGET elf2cfetbl_tool)
+      if(NOT EXISTS ${CFE_ELF2CFETBL_DIR}/elf2cfetbl.c)
+        message(FATAL_ERROR
+          "cFE: ${TBL_APP_NAME} has tables, but there is no elf2cfetbl in "
+          "CFE_ELF2CFETBL_DIR '${CFE_ELF2CFETBL_DIR}'")
+      endif()
+      ExternalProject_Add(elf2cfetbl_tool
+        SOURCE_DIR ${CFE_ZEPHYR_DIR}/elf2cfetbl_tool
+        BINARY_DIR ${MISSION_BINARY_DIR}/elf2cfetbl
+        CMAKE_ARGS -DCFECONFIG_TOOL_SETTINGS=${MISSION_BINARY_DIR}/cfeconfig_tool_settings.cmake
+                   -DELF2CFETBL_DIR=${CFE_ELF2CFETBL_DIR}
+        INSTALL_COMMAND ""
+        BUILD_ALWAYS TRUE
+        BUILD_BYPRODUCTS ${ELF2CFETBL}
+      )
+    endif()
+
+    foreach(SRC ${TBL_UNPARSED_ARGUMENTS})
+      get_filename_component(SRC_NAME ${SRC} NAME)
+      get_filename_component(TBL_NAME ${SRC} NAME_WE)
+
+      # A mission may replace the table source in its mission definitions.
+      cfe_locate_implementation_file(TBL_SRC "${SRC_NAME}"
+        FALLBACK_FILE "${CMAKE_CURRENT_SOURCE_DIR}/${SRC}"
+        PREFIX "${TBL_TARGET_NAME}"
+        SUBDIR tables
+      )
+
+      set(TBL_OBJ tblobj_${TBL_APP_NAME}_${TBL_NAME})
+      add_library(${TBL_OBJ} OBJECT ${TBL_SRC})
+      target_compile_definitions(${TBL_OBJ} PRIVATE
+        CFE_TABLE_BUILD
+        CFE_CPU_NAME=${TBL_TARGET_NAME}
+        CFE_TABLE_NAME=${TBL_NAME}
+      )
+      target_link_libraries(${TBL_OBJ} PRIVATE zephyr_interface core_api ${TBL_APP_NAME}.table)
+      add_dependencies(${TBL_OBJ} zephyr_generated_headers)
+
+      # elf2cfetbl names its output after the target file name in the
+      # table's CFE_TBL_FILEDEF, which by convention is <source name>.tbl.
+      add_custom_command(
+        OUTPUT ${CFE_CF_DIR}/${TBL_NAME}.tbl
+        COMMAND ${ELF2CFETBL} -p${CONFIG_CFS_CFE_CPU_ID} -s${CONFIG_CFS_CFE_SPACECRAFT_ID}
+                $<TARGET_OBJECTS:${TBL_OBJ}> ${CFE_CF_DIR}/
+        DEPENDS elf2cfetbl_tool $<TARGET_OBJECTS:${TBL_OBJ}>
+        VERBATIM
+      )
+      add_custom_target(${TBL_OBJ}_tbl DEPENDS ${CFE_CF_DIR}/${TBL_NAME}.tbl)
+      set_property(GLOBAL APPEND PROPERTY CFE_CF_FILES ${TBL_NAME}.tbl)
+      set_property(GLOBAL APPEND PROPERTY CFE_CF_FILE_TARGETS ${TBL_OBJ}_tbl)
+    endforeach()
+  endfunction()
+
+  # Applications, as process_arch() in arch_build.cmake
+  foreach(APP ${CFE_APPS})
+    add_subdirectory(${${APP}_MISSION_DIR} apps/${APP})
+    # add_cfe_app() links core_api with the plain signature.
+    target_link_libraries(${APP} zephyr_interface)
+    add_dependencies(${APP} zephyr_generated_headers)
+    zephyr_append_cmake_library(${APP})
+  endforeach()
+
   # Build information, as generate_build_version_templates() in
   # mission_build.cmake. The tables are refreshed on every build.
   string(CONCAT GENERATED_FILE_HEADER
@@ -240,6 +353,11 @@ set(INCLUDE_DIRS
   )
   configure_file(${CFE_SOURCE_DIR}/cmake/cfe_generated_file.h.in ${MISSION_BINARY_DIR}/src/cfe_psp_module_list.c)
 
+  set(GENERATED_ENTRIES_STATIC_APPS)
+  foreach(APP ${CFE_APPS})
+    list(APPEND GENERATED_ENTRIES_STATIC_APPS "{ \"${APP}\" },\n")
+  endforeach()
+
   set(GENERATED_ENTRIES_CORE_MODULES)
   set(GENERATED_ENTRIES_CORE_OBJTAB)
   set(GENERATED_ENTRIES_CORE_EXTERNS)
@@ -270,6 +388,7 @@ set(INCLUDE_DIRS
       "{ NULL } /* End of list */\n"
       "};\n"
       "CFE_ConfigName_t CFE_STATIC_APP_LIST[] = {\n"
+      ${GENERATED_ENTRIES_STATIC_APPS}
       "{ NULL } /* End of list */\n"
       "};\n"
       "const Target_ObjectTable_t * const CFE_CORE_MODULE_OBJTAB[] = {\n"
@@ -279,7 +398,99 @@ set(INCLUDE_DIRS
   )
   configure_file(${CFE_SOURCE_DIR}/cmake/cfe_generated_file.h.in ${MISSION_BINARY_DIR}/src/cfe_static_module_list.c)
 
+  # The ES startup script. Its entry points and cFE names also make up
+  # OS_STATIC_SYMBOL_TABLE, through which ES finds the entry points of the
+  # applications linked into the image. A mission build generates the table
+  # from the target's STATIC_SYMLIST instead.
+  if(CFE_APPS AND NOT DEFINED CFE_ES_STARTUP_SCRIPT)
+    set(CFE_ES_STARTUP_SCRIPT ${MISSION_DEFS}/${TGTNAME}_cfe_es_startup.scr)
+  endif()
+
+  set(CFE_TARGET_SOURCES)
+  if(DEFINED CFE_ES_STARTUP_SCRIPT)
+    configure_file(${CFE_ES_STARTUP_SCRIPT} ${CFE_CF_DIR}/cfe_es_startup.scr COPYONLY)
+    set_property(GLOBAL APPEND PROPERTY CFE_CF_FILES cfe_es_startup.scr)
+
+    # Lines are "type, file, entry point, cFE name, ...;" up to a line
+    # starting with '!'. The ';' terminators would split CMake lists.
+    file(READ ${CFE_ES_STARTUP_SCRIPT} SCRIPT)
+    string(REPLACE ";" "" SCRIPT "${SCRIPT}")
+    string(REPLACE "\n" ";" SCRIPT "${SCRIPT}")
+    set(GENERATED_EXTERNS)
+    set(GENERATED_KEYVALS)
+    foreach(LINE ${SCRIPT})
+      string(STRIP "${LINE}" LINE)
+      if(LINE MATCHES "^!")
+        break()
+      endif()
+      string(REPLACE "," ";" FIELDS "${LINE}")
+      list(LENGTH FIELDS NUM_FIELDS)
+      if(NUM_FIELDS LESS 4)
+        continue()
+      endif()
+      list(GET FIELDS 2 SYM_NAME)
+      list(GET FIELDS 3 SYM_MODULE)
+      string(STRIP "${SYM_NAME}" SYM_NAME)
+      string(STRIP "${SYM_MODULE}" SYM_MODULE)
+      if(SYM_NAME STREQUAL "NULL")
+        continue()
+      endif()
+      string(APPEND GENERATED_EXTERNS "extern void ${SYM_NAME}(void)\;\n")
+      string(APPEND GENERATED_KEYVALS "{ \"${SYM_NAME}\", ${SYM_NAME}, \"${SYM_MODULE}\" },\n")
+    endforeach()
+
+    # Replaces the OSAL BSP default table, so its entries are repeated here.
+    string(CONCAT GENERATED_FILE_HEADER
+        "/* This file is auto-generated from CMake build system.  Do not manually edit! */\n"
+        "#include \"osapi-module.h\"\n"
+        "#include \"bsp-impl.h\"\n"
+        "\n"
+        ${GENERATED_EXTERNS}
+    )
+    string(CONCAT GENERATED_FILE_CONTENT
+        "OS_static_symbol_record_t OS_STATIC_SYMBOL_TABLE[] = {\n"
+        "{ \"OS_Application_Startup\", OS_Application_Startup, \"OSAL_BSP\" },\n"
+        "{ \"OS_Application_Run\", OS_Application_Run, \"OSAL_BSP\" },\n"
+        ${GENERATED_KEYVALS}
+        "{ NULL, NULL, NULL } /* End of list */\n"
+        "};\n"
+    )
+    configure_file(${CFE_SOURCE_DIR}/cmake/cfe_generated_file.h.in ${MISSION_BINARY_DIR}/src/cfe_static_symbol_list.c)
+    list(APPEND CFE_TARGET_SOURCES ${MISSION_BINARY_DIR}/src/cfe_static_symbol_list.c)
+  endif()
+
+  # The /cf files are embedded in the image, see cfe_cf_files.c.
+  get_property(CF_FILES GLOBAL PROPERTY CFE_CF_FILES)
+  if(CF_FILES)
+    set(GENERATED_FILE_HEADER
+        "/* This file is auto-generated from CMake build system.  Do not manually edit! */\n#include \"cfe_cf_files.h\"\n")
+    set(CF_FILE_DATA)
+    set(CF_FILE_ENTRIES)
+    set(INDEX 0)
+    foreach(NAME ${CF_FILES})
+      string(APPEND CF_FILE_DATA
+          "static const uint8_t cf_file_${INDEX}[] = {\n#include \"cf/${NAME}.inc\"\n}\;\n")
+      string(APPEND CF_FILE_ENTRIES
+          "{ \"${NAME}\", cf_file_${INDEX}, sizeof(cf_file_${INDEX}) },\n")
+      math(EXPR INDEX "${INDEX} + 1")
+    endforeach()
+    string(CONCAT GENERATED_FILE_CONTENT
+        ${CF_FILE_DATA}
+        "const struct cfe_cf_file cfe_cf_files[] = {\n"
+        ${CF_FILE_ENTRIES}
+        "};\n"
+        "const size_t cfe_cf_file_count = ${INDEX};\n"
+    )
+    set(GENERATED_FILE_TRAILER "/* End of file */")
+    configure_file(${CFE_SOURCE_DIR}/cmake/cfe_generated_file.h.in ${MISSION_BINARY_DIR}/src/cfe_cf_file_list.c)
+    list(APPEND CFE_TARGET_SOURCES
+      ${MISSION_BINARY_DIR}/src/cfe_cf_file_list.c
+      ${CFE_ZEPHYR_DIR}/src/cfe_cf_files.c
+    )
+  endif()
+
   add_library(cfe_target STATIC
+    ${CFE_TARGET_SOURCES}
     ${MISSION_BINARY_DIR}/src/cfe_mission_strings.c
     ${MISSION_BINARY_DIR}/src/cfe_module_version_table.c
     ${MISSION_BINARY_DIR}/src/cfe_build_env_table.c
@@ -296,6 +507,17 @@ set(INCLUDE_DIRS
   )
   target_link_libraries(cfe_target PRIVATE core_private zephyr_interface)
   add_dependencies(cfe_target zephyr_generated_headers cfe-module-version cfe-build-env)
+  target_include_directories(cfe_target PRIVATE
+    ${CFE_ZEPHYR_DIR}/src
+    ${ZEPHYR_OSAL_MODULE_DIR}/src/bsp/shared/inc  # bsp-impl.h
+  )
+  get_property(CF_FILE_TARGETS GLOBAL PROPERTY CFE_CF_FILE_TARGETS)
+  if(CF_FILE_TARGETS)
+    add_dependencies(cfe_target ${CF_FILE_TARGETS})
+  endif()
+  foreach(NAME ${CF_FILES})
+    generate_inc_file_for_target(cfe_target ${CFE_CF_DIR}/${NAME} ${MISSION_BINARY_DIR}/inc/cf/${NAME}.inc)
+  endforeach()
 
   zephyr_append_cmake_library(cfe_target)
 

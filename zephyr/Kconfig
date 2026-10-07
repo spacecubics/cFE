@@ -45,4 +45,14 @@ config APP_LINK_WITH_CFE_PUBLIC_API
 	help
 	  Add cFE public header files to the 'app' include path.
 
+config CFS_CFE_CF_FILES_OVERWRITE
+	bool "Overwrite the /cf files at boot"
+	default y
+	help
+	  The ES startup script and the table files are embedded in the
+	  image and written to the /cf volume before cFE starts. With this
+	  option, existing files are replaced, so /cf always matches the
+	  image. Without it, only missing files are written, which keeps
+	  files uploaded to /cf across reboots.
+
 endif # CFS_CFE
