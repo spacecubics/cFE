@@ -18,26 +18,42 @@ config CFS_CFE
 	  headers following the cFE <mission>_defs conventions. It defaults
 	  to the cFE sample definitions in cmake/sample_defs.
 
+	  The targets.cmake of the mission definitions, if there is one,
+	  takes precedence over the mission name, CPU ID and spacecraft ID
+	  options, and selects the applications unless the CMake variable
+	  CFE_APPS is set.
+
 if CFS_CFE
 
 config CFS_CFE_MISSION_NAME
 	string "Mission name"
 	default "Zephyr"
+	help
+	  Mission name, unless MISSION_NAME is set in the targets.cmake of
+	  the mission definitions.
 
 config CFS_CFE_CPU_NAME
 	string "Default CPU name"
 	default "cpu1"
 	help
-	  Default processor name. It also selects <name>_ prefixed
-	  configuration files in the mission definitions.
+	  Default processor name. It selects <name>_ prefixed configuration
+	  files in the mission definitions, such as the ES startup script
+	  <name>_cfe_es_startup.scr, and the <name>_ variables of their
+	  targets.cmake.
 
 config CFS_CFE_CPU_ID
 	int "Default CPU ID"
 	default 1
+	help
+	  Processor ID, unless the mission definitions have a targets.cmake,
+	  which must then set <CPU name>_PROCESSORID.
 
 config CFS_CFE_SPACECRAFT_ID
 	hex "Default spacecraft ID"
 	default 0x42
+	help
+	  Spacecraft ID, unless SPACECRAFT_ID is set in the targets.cmake of
+	  the mission definitions.
 
 config APP_LINK_WITH_CFE_PUBLIC_API
 	bool "Link 'app' with cFE public API"

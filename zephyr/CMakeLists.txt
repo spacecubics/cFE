@@ -11,22 +11,58 @@ if(CONFIG_CFS_CFE)
   set(ENABLE_UNIT_TESTS OFF)
 
   # The cFE sample mission definitions are the usual starting point for a
-  # mission's own <mission>_defs directory.
-  set(CFE_MISSION_DEFS "${CFE_SOURCE_DIR}/cmake/sample_defs" CACHE PATH
-      "cFE mission definitions directory")
+  # mission's own <mission>_defs directory. An application may set
+  # CFE_MISSION_DEFS as a normal variable, which set(CACHE) would hide on
+  # the first configure (CMP0126).
+  set(CFE_SAMPLE_DEFS "${CFE_SOURCE_DIR}/cmake/sample_defs")
+  if(NOT DEFINED CFE_MISSION_DEFS)
+    set(CFE_MISSION_DEFS "${CFE_SAMPLE_DEFS}" CACHE PATH
+        "cFE mission definitions directory")
+  endif()
 
   # Both cFE builds write generated files to inc/ and src/ below
   # CMAKE_BINARY_DIR. Keep them in this module's build directory.
   set(CMAKE_BINARY_DIR ${CMAKE_CURRENT_BINARY_DIR})
   set(MISSION_BINARY_DIR ${CMAKE_CURRENT_BINARY_DIR})
   set(MISSION_SOURCE_DIR ${APPLICATION_SOURCE_DIR})
-  set(MISSION_DEFS ${CFE_MISSION_DEFS})
+  get_filename_component(MISSION_DEFS ${CFE_MISSION_DEFS} ABSOLUTE)
   get_filename_component(MISSIONCONFIG ${MISSION_DEFS} NAME)
   string(REGEX REPLACE "_defs$" "" MISSIONCONFIG ${MISSIONCONFIG})
-  set(MISSION_NAME ${CONFIG_CFS_CFE_MISSION_NAME})
   set(TARGETSYSTEM zephyr)
   set(TGTNAME ${CONFIG_CFS_CFE_CPU_NAME})
   set(BUILD_CONFIG default ${TGTNAME})
+
+  # A mission's targets.cmake is shared with the cFE mission build of its
+  # other CPUs. It defines the mission name and the spacecraft ID, and for
+  # this CPU (named by CONFIG_CFS_CFE_CPU_NAME) the processor ID and the
+  # applications. The CPU need not be in MISSION_CPUNAMES, which lists the
+  # CPUs of the mission build. The Kconfig options apply without mission
+  # definitions: the CPUs of the sample definitions do not describe a
+  # Zephyr image.
+  if(NOT MISSION_DEFS STREQUAL CFE_SAMPLE_DEFS AND EXISTS ${MISSION_DEFS}/targets.cmake)
+    include(${MISSION_DEFS}/targets.cmake)
+    if(NOT DEFINED ${TGTNAME}_PROCESSORID)
+      message(FATAL_ERROR
+        "cFE: ${MISSION_DEFS}/targets.cmake does not define ${TGTNAME}_PROCESSORID "
+        "for CPU '${TGTNAME}' (CONFIG_CFS_CFE_CPU_NAME)")
+    endif()
+    set(CFE_CPU_ID ${${TGTNAME}_PROCESSORID})
+    if(NOT DEFINED CFE_APPS)
+      set(CFE_APPS ${MISSION_GLOBAL_APPLIST} ${MISSION_GLOBAL_STATIC_APPLIST}
+                   ${${TGTNAME}_APPLIST} ${${TGTNAME}_STATIC_APPLIST})
+      list(REMOVE_DUPLICATES CFE_APPS)
+    endif()
+  else()
+    set(CFE_CPU_ID ${CONFIG_CFS_CFE_CPU_ID})
+  endif()
+  if(NOT DEFINED MISSION_NAME)
+    set(MISSION_NAME ${CONFIG_CFS_CFE_MISSION_NAME})
+  endif()
+  if(NOT DEFINED SPACECRAFT_ID)
+    set(SPACECRAFT_ID ${CONFIG_CFS_CFE_SPACECRAFT_ID})
+  endif()
+  message(STATUS "cFE: mission ${MISSION_NAME} (${MISSION_DEFS}), "
+                 "CPU ${TGTNAME} ${CFE_CPU_ID}, spacecraft ${SPACECRAFT_ID}")
   file(MAKE_DIRECTORY ${MISSION_BINARY_DIR}/inc ${MISSION_BINARY_DIR}/src)
 
   include(${CFE_SOURCE_DIR}/cmake/global_functions.cmake)
@@ -52,10 +88,10 @@ if(CONFIG_CFS_CFE)
     endif()
   endforeach()
 
-  # The applications to link into the image, as MISSION_GLOBAL_APPLIST and
-  # the target's static app list in a mission's targets.cmake. Each one is
-  # looked up in CFE_APP_SEARCH_PATH unless <app>_MISSION_DIR is set. The
-  # application sets these before find_package(Zephyr).
+  # The applications to link into the image: CFE_APPS, or else the lists of
+  # this CPU in targets.cmake (see above). Each one is looked up in
+  # CFE_APP_SEARCH_PATH unless <app>_MISSION_DIR is set. The application
+  # sets these before find_package(Zephyr).
   if(NOT DEFINED CFE_APP_SEARCH_PATH)
     set(CFE_APP_SEARCH_PATH ${WEST_TOPDIR}/modules/apps)
   endif()
@@ -253,7 +289,7 @@ set(INCLUDE_DIRS
       # table's CFE_TBL_FILEDEF, which by convention is <source name>.tbl.
       add_custom_command(
         OUTPUT ${CFE_CF_DIR}/${TBL_NAME}.tbl
-        COMMAND ${ELF2CFETBL} -p${CONFIG_CFS_CFE_CPU_ID} -s${CONFIG_CFS_CFE_SPACECRAFT_ID}
+        COMMAND ${ELF2CFETBL} -p${CFE_CPU_ID} -s${SPACECRAFT_ID}
                 $<TARGET_OBJECTS:${TBL_OBJ}> ${CFE_CF_DIR}/
         DEPENDS elf2cfetbl_tool $<TARGET_OBJECTS:${TBL_OBJ}>
         VERBATIM
@@ -502,8 +538,8 @@ set(INCLUDE_DIRS
     CFE_DEFAULT_MODULE_EXTENSION="${CMAKE_SHARED_MODULE_SUFFIX}"
     CFE_DEFAULT_CORE_FILENAME="${KERNEL_ELF_NAME}"
     CFE_CPU_NAME_VALUE="${TGTNAME}"
-    CFE_SPACECRAFT_ID_VALUE=${CONFIG_CFS_CFE_SPACECRAFT_ID}
-    CFE_CPU_ID_VALUE=${CONFIG_CFS_CFE_CPU_ID}
+    CFE_SPACECRAFT_ID_VALUE=${SPACECRAFT_ID}
+    CFE_CPU_ID_VALUE=${CFE_CPU_ID}
   )
   target_link_libraries(cfe_target PRIVATE core_private zephyr_interface)
   add_dependencies(cfe_target zephyr_generated_headers cfe-module-version cfe-build-env)
