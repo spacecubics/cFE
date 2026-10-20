@@ -68,9 +68,6 @@ if(CONFIG_CFS_CFE)
   include(${CFE_SOURCE_DIR}/cmake/global_functions.cmake)
   include(${CFE_SOURCE_DIR}/cmake/arch_build.cmake)
   include(${CFE_SOURCE_DIR}/cmake/mission_defaults.cmake)
-  # arch_build_custom.cmake is not used: its flags are for cFE's own
-  # toolchains, Zephyr sets the flags here.
-  include(${MISSION_DEFS}/global_build_options.cmake OPTIONAL)
 
   # Header checks are a separate cFE build target, not part of the image,
   # and app tests belong to the mission build.
@@ -111,6 +108,11 @@ if(CONFIG_CFS_CFE)
   endforeach()
   set(MISSION_APPS ${CFE_APPS})
   list(APPEND MISSION_DEPS ${MISSION_APPS})
+
+  # As in the arch build, the global build options see the applications
+  # (MISSION_APPS, <app>_MISSION_DIR). arch_build_custom.cmake is not used:
+  # its flags are for cFE's own toolchains, Zephyr sets the flags here.
+  include(${MISSION_DEFS}/global_build_options.cmake OPTIONAL)
 
   # Mission scope configuration headers. config/mission_build.cmake also
   # adds the host tool of the mission build, so generate its config IDs
