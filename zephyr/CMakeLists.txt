@@ -52,6 +52,9 @@ if(CONFIG_CFS_CFE)
                    ${${TGTNAME}_APPLIST} ${${TGTNAME}_STATIC_APPLIST})
       list(REMOVE_DUPLICATES CFE_APPS)
     endif()
+    if(NOT DEFINED CFE_STATIC_SYMLIST)
+      set(CFE_STATIC_SYMLIST ${${TGTNAME}_STATIC_SYMLIST})
+    endif()
   else()
     set(CFE_CPU_ID ${CONFIG_CFS_CFE_CPU_ID})
   endif()
@@ -445,6 +448,8 @@ set(INCLUDE_DIRS
   endif()
 
   set(CFE_TARGET_SOURCES)
+  set(GENERATED_EXTERNS)
+  set(GENERATED_KEYVALS)
   if(DEFINED CFE_ES_STARTUP_SCRIPT)
     configure_file(${CFE_ES_STARTUP_SCRIPT} ${CFE_CF_DIR}/cfe_es_startup.scr COPYONLY)
     set_property(GLOBAL APPEND PROPERTY CFE_CF_FILES cfe_es_startup.scr)
@@ -454,8 +459,6 @@ set(INCLUDE_DIRS
     file(READ ${CFE_ES_STARTUP_SCRIPT} SCRIPT)
     string(REPLACE ";" "" SCRIPT "${SCRIPT}")
     string(REPLACE "\n" ";" SCRIPT "${SCRIPT}")
-    set(GENERATED_EXTERNS)
-    set(GENERATED_KEYVALS)
     foreach(LINE ${SCRIPT})
       string(STRIP "${LINE}" LINE)
       if(LINE MATCHES "^!")
@@ -476,7 +479,23 @@ set(INCLUDE_DIRS
       string(APPEND GENERATED_EXTERNS "extern void ${SYM_NAME}(void)\;\n")
       string(APPEND GENERATED_KEYVALS "{ \"${SYM_NAME}\", ${SYM_NAME}, \"${SYM_MODULE}\" },\n")
     endforeach()
+  endif()
 
+  # Symbols that are not entry points of the startup script, as the target's
+  # STATIC_SYMLIST in a mission build: "symbol,module" entries from
+  # CFE_STATIC_SYMLIST, or else <cpu>_STATIC_SYMLIST in targets.cmake. They
+  # let OS_ModuleLoad() and OS_SymbolLookup() find modules that an
+  # application loads itself, such as the protocol modules of SBN. As in the
+  # mission build, every symbol is declared as a function, also data.
+  foreach(CFSSYM ${CFE_STATIC_SYMLIST})
+    string(REPLACE "," ";" CFSSYM "${CFSSYM}")
+    list(GET CFSSYM 0 SYM_NAME)
+    list(GET CFSSYM 1 SYM_MODULE)
+    string(APPEND GENERATED_EXTERNS "extern void ${SYM_NAME}(void)\;\n")
+    string(APPEND GENERATED_KEYVALS "{ \"${SYM_NAME}\", ${SYM_NAME}, \"${SYM_MODULE}\" },\n")
+  endforeach()
+
+  if(DEFINED CFE_ES_STARTUP_SCRIPT OR CFE_STATIC_SYMLIST)
     # Replaces the OSAL BSP default table, so its entries are repeated here.
     string(CONCAT GENERATED_FILE_HEADER
         "/* This file is auto-generated from CMake build system.  Do not manually edit! */\n"
