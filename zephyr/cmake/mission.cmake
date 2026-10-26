@@ -23,6 +23,15 @@ set(TARGETSYSTEM zephyr)
 set(TGTNAME ${CONFIG_CFS_CFE_CPU_NAME})
 set(BUILD_CONFIG default ${TGTNAME})
 
+# Initialize defaults before the mission extends or overrides them, as
+# in the cFE mission build. Zephyr does not implicitly build the test
+# apps used by the cFE sample startup script; missions may select them.
+include(${CFE_SOURCE_DIR}/cmake/mission_defaults.cmake)
+set(MISSION_GLOBAL_APPLIST)
+if(WEST_TOPDIR)
+  list(APPEND MISSION_MODULE_SEARCH_PATH "${WEST_TOPDIR}/modules/apps")
+endif()
+
 # A mission's targets.cmake is shared with the cFE mission build of its
 # other CPUs. It defines the mission name and the spacecraft ID, and for
 # this CPU (named by CONFIG_CFS_CFE_CPU_NAME) the processor ID and the
@@ -61,7 +70,6 @@ file(MAKE_DIRECTORY ${MISSION_BINARY_DIR}/inc ${MISSION_BINARY_DIR}/src)
 
 include(${CFE_SOURCE_DIR}/cmake/global_functions.cmake)
 include(${CFE_SOURCE_DIR}/cmake/arch_build.cmake)
-include(${CFE_SOURCE_DIR}/cmake/mission_defaults.cmake)
 
 # Header checks are a separate cFE build target, not part of the image,
 # and app tests belong to the mission build.
@@ -80,24 +88,32 @@ foreach(DEP ${MISSION_DEPS})
 endforeach()
 
 # The applications to link into the image: CFE_APPS, or else the lists of
-# this CPU in targets.cmake (see above). Each one is looked up in
-# CFE_APP_SEARCH_PATH unless <app>_MISSION_DIR is set. The application
-# sets these before find_package(Zephyr).
-if(NOT DEFINED CFE_APP_SEARCH_PATH)
-  set(CFE_APP_SEARCH_PATH ${WEST_TOPDIR}/modules/apps)
-endif()
+# this CPU in targets.cmake (see above). Use the mission build's search
+# conventions, retaining CFE_APP_SEARCH_PATH as a compatibility override
+# and explicit <app>_MISSION_DIR values. Relative paths are based on
+# MISSION_SOURCE_DIR, as in the cFE mission build.
+set(CFS_APP_PATH "$ENV{CFS_APP_PATH}" CACHE STRING
+    "Extra search path for code modules")
+string(REPLACE ":" ";" CFS_APP_PATH "${CFS_APP_PATH}")
 foreach(APP ${CFE_APPS})
   if(NOT DEFINED ${APP}_MISSION_DIR)
-    foreach(DIR ${CFE_APP_SEARCH_PATH})
-      if(EXISTS ${DIR}/${APP}/CMakeLists.txt)
-        set(${APP}_MISSION_DIR ${DIR}/${APP})
+    foreach(DIR ${CFS_APP_PATH} ${CFE_APP_SEARCH_PATH}
+                ${MISSION_MODULE_SEARCH_PATH} ${${APP}_SEARCH_PATH})
+      if(NOT IS_ABSOLUTE "${DIR}")
+        set(DIR "${MISSION_SOURCE_DIR}/${DIR}")
+      endif()
+      if(EXISTS "${DIR}/${APP}/CMakeLists.txt")
+        get_filename_component(${APP}_MISSION_DIR "${DIR}/${APP}" ABSOLUTE)
         break()
       endif()
     endforeach()
   endif()
   if(NOT DEFINED ${APP}_MISSION_DIR)
     message(FATAL_ERROR
-      "cFE: application '${APP}' not found in CFE_APP_SEARCH_PATH (${CFE_APP_SEARCH_PATH})")
+      "cFE: application '${APP}' not found; searched CFS_APP_PATH (${CFS_APP_PATH}), "
+      "CFE_APP_SEARCH_PATH (${CFE_APP_SEARCH_PATH}), "
+      "MISSION_MODULE_SEARCH_PATH (${MISSION_MODULE_SEARCH_PATH}) and "
+      "${APP}_SEARCH_PATH (${${APP}_SEARCH_PATH}) relative to ${MISSION_SOURCE_DIR}")
   endif()
 endforeach()
 set(MISSION_APPS ${CFE_APPS})
